@@ -19,10 +19,10 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: macos-14
+          - os: macos-26
             name: macos
             targets: ":integrations:sqldelight:macosArm64Test --continue"
-          - os: macos-14
+          - os: macos-26
             name: ios
             targets: ":integrations:sqldelight:iosSimulatorArm64Test --continue"
     runs-on: ${{ matrix.os }}

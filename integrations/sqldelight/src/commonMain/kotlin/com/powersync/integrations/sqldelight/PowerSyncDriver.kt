@@ -2,7 +2,6 @@ package com.powersync.integrations.sqldelight
 
 import androidx.sqlite.SQLiteStatement
 import app.cash.sqldelight.Query
-import app.cash.sqldelight.SuspendingTransacter
 import app.cash.sqldelight.Transacter
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlCursor
@@ -18,10 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlin.coroutines.CoroutineContext
 
 /**
  * A driver for SQLDelight that delegates queries to an opened PowerSync database.
@@ -39,32 +35,12 @@ public class PowerSyncDriver(
     private val db: PowerSyncDatabase,
     private val scope: CoroutineScope,
 ) : SynchronizedObject(),
-    SqlDriver,
-    SuspendingTransacter.TransactionDispatcher {
-    private val scopeKey = object : CoroutineContext.Key<TransactionScope> {}
-
-    /**
-     * Used when a transaction isn't started through [dispatch], which happens when this driver is wrapped in another
-     * [SqlDriver] that doesn't implement [SuspendingTransacter.TransactionDispatcher].
-     */
-    private val sharedScope = TransactionScope(scopeKey)
+    SqlDriver {
+    private var transaction: PowerSyncTransaction? = null
     private var listeners: MutableMap<Query.Listener, Job> = mutableMapOf()
 
-    private suspend fun currentScope(): TransactionScope = currentCoroutineContext()[scopeKey] ?: sharedScope
-
-    /**
-     * Makes transactions started in [transaction] visible to the calling coroutine and its children only. Others wait
-     * for the write connection instead of joining a transaction they didn't start.
-     */
-    override suspend fun <R> dispatch(transaction: suspend () -> R): R =
-        if (currentCoroutineContext()[scopeKey]?.transaction != null) {
-            transaction() // Nested transaction
-        } else {
-            withContext(TransactionScope(scopeKey)) { transaction() }
-        }
-
     private suspend inline fun <T> withConnection(crossinline body: suspend (SQLiteConnectionLease) -> T): T {
-        currentScope().transaction?.let { tx ->
+        transaction?.let { tx ->
             return body(tx.connection)
         }
 
@@ -119,19 +95,18 @@ public class PowerSyncDriver(
 
     override fun newTransaction(): QueryResult<Transacter.Transaction> =
         QueryResult.AsyncValue {
-            val scope = currentScope()
             val tx =
-                scope.transaction?.let { outerTx ->
+                transaction?.let { outerTx ->
                     PowerSyncTransaction(outerTx)
-                } ?: newOutermostTransaction(scope)
+                } ?: newOutermostTransaction()
 
             tx.also {
                 it.begin()
-                scope.transaction = it
+                transaction = it
             }
         }
 
-    private suspend fun newOutermostTransaction(transactionScope: TransactionScope): PowerSyncTransaction {
+    private suspend fun newOutermostTransaction(): PowerSyncTransaction {
         val connectionAvailable = CompletableDeferred<SQLiteConnectionLease>()
         val connectionDone = CompletableDeferred<Unit>()
 
@@ -142,21 +117,17 @@ public class PowerSyncDriver(
             }
         }
 
-        val connection =
-            try {
-                connectionAvailable.await()
-            } catch (e: CancellationException) {
-                // Don't keep the connection if we get it after the caller stopped waiting.
-                connectionDone.complete(Unit)
-                throw e
-            }
-
-        return PowerSyncTransaction(transactionScope, connection, connectionDone)
+        return PowerSyncTransaction(this, connectionAvailable.await(), connectionDone)
     }
 
-    // SQLDelight only uses this to delay notifyListeners() calls, which this driver ignores. We can't look up the scope
-    // of the calling coroutine here because this function doesn't suspend.
-    override fun currentTransaction(): Transacter.Transaction? = sharedScope.transaction
+    override fun currentTransaction(): Transacter.Transaction? = transaction
+
+    internal fun endTransaction(transaction: PowerSyncTransaction) {
+        check(this.transaction === transaction) {
+            "Ending transaction that isn't the latest one"
+        }
+        this.transaction = transaction.outer
+    }
 
     override fun addListener(
         vararg queryKeys: String,
@@ -188,18 +159,9 @@ public class PowerSyncDriver(
     override fun close() {}
 }
 
-/**
- * Tracks the innermost active transaction of the coroutine that has this element in its context.
- */
-internal class TransactionScope(
-    override val key: CoroutineContext.Key<TransactionScope>,
-) : CoroutineContext.Element {
-    var transaction: PowerSyncTransaction? = null
-}
-
 @OptIn(ExperimentalPowerSyncAPI::class)
 internal class PowerSyncTransaction(
-    val scope: TransactionScope,
+    val driver: PowerSyncDriver,
     val connection: SQLiteConnectionLease,
     private val returnLease: CompletableDeferred<Unit>,
     val depth: Int = 0,
@@ -208,7 +170,7 @@ internal class PowerSyncTransaction(
     val outer get() = enclosingTransaction
 
     constructor(outer: PowerSyncTransaction) : this(
-        outer.scope,
+        outer.driver,
         outer.connection,
         outer.returnLease,
         outer.depth + 1,
@@ -216,10 +178,7 @@ internal class PowerSyncTransaction(
     )
 
     fun end() {
-        check(scope.transaction === this) {
-            "Ending transaction that isn't the latest one"
-        }
-        scope.transaction = outer
+        driver.endTransaction(this)
         if (depth == 0) {
             returnLease.complete(Unit)
         }
@@ -231,7 +190,7 @@ internal class PowerSyncTransaction(
                 connection.execSQL("BEGIN EXCLUSIVE")
             } catch (e: Exception) {
                 // Couldn't start transaction -> release connection
-                returnLease.complete(Unit)
+                end()
                 throw e
             }
         } else {
@@ -242,6 +201,7 @@ internal class PowerSyncTransaction(
     suspend fun commit() {
         if (depth == 0) {
             connection.execSQL("COMMIT")
+            end() // Return lease
         } else {
             connection.execSQL("RELEASE s$depth")
         }
@@ -250,6 +210,7 @@ internal class PowerSyncTransaction(
     suspend fun rollback() {
         if (depth == 0) {
             connection.execSQL("ROLLBACK")
+            end() // Return lease
         } else {
             connection.execSQL("ROLLBACK TRANSACTION TO SAVEPOINT s$depth")
         }
@@ -262,7 +223,6 @@ internal class PowerSyncTransaction(
             } else {
                 rollback()
             }
-            end()
         }
 }
 

@@ -42,7 +42,6 @@ public open class SupabaseConnector(
 ) : PowerSyncBackendConnector() {
     private val json = Json { coerceInputValues = true }
     private var errorCode: String? = null
-    private val authenticator = SupabaseAuthenticator(supabaseClient)
 
     public companion object PostgresFatalCodes {
         // Using Regex patterns for Postgres error codes
@@ -161,9 +160,18 @@ public open class SupabaseConnector(
      */
     override suspend fun fetchCredentials(): PowerSyncCredentials =
         runWrapped {
+            check(supabaseClient.auth.sessionStatus.value is SessionStatus.Authenticated) { "Supabase client is not authenticated" }
+
+            // Use Supabase token for PowerSync
+            val session =
+                supabaseClient.auth.currentSessionOrNull()
+                    ?: error("Could not fetch Supabase credentials")
+
+            check(session.user != null) { "No user data" }
+
             PowerSyncCredentials(
                 endpoint = powerSyncEndpoint,
-                token = authenticator.resolveCredentials(), // Use the Supabase token for PowerSync
+                token = session.accessToken, // Use the access token to authenticate against PowerSync
             )
         }
 

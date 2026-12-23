@@ -21,10 +21,10 @@ jobs:
         include:
           - os: ubuntu-latest
             name: ubuntu
-            targets: ":integrations:sqldelight:jvmTest --continue"
+            targets: "testDebugUnitTest testReleaseUnitTest jvmTest lintKotlin --continue"
           - os: ubuntu-latest
-            name: lint
-            targets: ":integrations:sqldelight:lintKotlin"
+            name: web
+            targets: "jsTest wasmJsTest --continue"
     runs-on: ${{ matrix.os }}
     name: Test ${{ matrix.name }}
     timeout-minutes: 30

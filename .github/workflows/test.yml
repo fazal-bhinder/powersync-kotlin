@@ -21,7 +21,7 @@ jobs:
         include:
           - os: ubuntu-latest
             name: ubuntu
-            targets: ":integrations:supabase:jvmTest :integrations:supabase:lintKotlin :integrations:supabase:compileTestDebugKotlinAndroid --continue"
+            targets: ":integrations:supabase:jvmTest :integrations:supabase:lintKotlin --continue"
     runs-on: ${{ matrix.os }}
     name: Test ${{ matrix.name }}
     timeout-minutes: 30

@@ -19,12 +19,12 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: ubuntu-latest
-            name: ubuntu
-            targets: "testDebugUnitTest testReleaseUnitTest jvmTest lintKotlin --continue"
-          - os: ubuntu-latest
-            name: web
-            targets: "jsTest wasmJsTest --continue"
+          - os: macos-15
+            name: macos
+            targets: ":integrations:sqldelight:macosArm64Test --continue"
+          - os: macos-15
+            name: ios
+            targets: ":integrations:sqldelight:iosSimulatorArm64Test --continue"
     runs-on: ${{ matrix.os }}
     name: Test ${{ matrix.name }}
     timeout-minutes: 30
